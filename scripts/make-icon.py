@@ -1,4 +1,4 @@
-import zlib, struct, os
+import zlib, struct, os, json
 W=H=1024
 px=bytearray(W*H*3)
 def setp(x,y,r,g,b):
@@ -24,5 +24,10 @@ circle(322,662,22,(16,185,129)); circle(452,662,22,(24,24,27)); circle(582,662,2
 raw=b''.join(b'\x00'+bytes(px[y*W*3:(y+1)*W*3]) for y in range(H))
 def chunk(t,d): return struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
 png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',W,H,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
-out=os.path.join(os.path.dirname(__file__),'..','LxinWrtApp','Assets.xcassets','AppIcon.appiconset','icon-1024.png')
+base=os.path.join(os.path.dirname(__file__),'..','LxinWrtApp','Assets.xcassets')
+iconset=os.path.join(base,'AppIcon.appiconset')
+os.makedirs(iconset,exist_ok=True)
+open(os.path.join(base,'Contents.json'),'w').write(json.dumps({"info":{"author":"xcode","version":1}}))
+open(os.path.join(iconset,'Contents.json'),'w').write(json.dumps({"images":[{"filename":"icon-1024.png","idiom":"iphone","scale":"1x","size":"1024x1024"},{"filename":"icon-1024.png","idiom":"ios-marketing","scale":"1x","size":"1024x1024"}],"info":{"author":"xcode","version":1}}))
+out=os.path.join(iconset,'icon-1024.png')
 open(out,'wb').write(png); print('icon',len(png))
