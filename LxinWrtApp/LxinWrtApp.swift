@@ -388,7 +388,12 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    if let s = store.snap { dashboard(s) } else { loginCard }
+                    if let s = store.snap { dashboard(s) } else {
+                        NavigationLink { FactoryLogin() } label: {
+                            Label("原厂路由器登录", systemImage: "wifi.router.fill").frame(maxWidth: .infinity)
+                        }.buttonStyle(.borderedProminent).controlSize(.large)
+                        loginCard
+                    }
                     if let e = store.error {
                         Card { Label(e, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red).font(.subheadline) }
