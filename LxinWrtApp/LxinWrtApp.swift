@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import SwiftUI
 import Security
 
@@ -75,6 +76,7 @@ struct Snapshot {
 
 // MARK: - ubus JSON-RPC 客户端
 final class UbusClient {
+    var ssh: RouterSSH?
     let base: URL
     private var session = "00000000000000000000000000000000"
     private var rpcId = 0
@@ -85,6 +87,7 @@ final class UbusClient {
         base = u
     }
     func call(_ object: String, _ method: String, _ params: [String: Any] = [:]) async throws -> [String: Any] {
+        if let ssh { return try await ssh.call(object, method, params) }
         rpcId += 1
         let body: [String: Any] = ["jsonrpc": "2.0", "id": rpcId, "method": "call",
                                    "params": [session, object, method, params]]
@@ -124,8 +127,29 @@ func num(_ v: Any?) -> Double { (v as? NSNumber)?.doubleValue ?? 0 }
 // MARK: - 状态
 @MainActor
 final class Store: ObservableObject {
-    @Published var address = UserDefaults.standard.string(forKey: "addr") ?? "192.168.1.1" { didSet { if oldValue != address { password = "" } } }
-    @Published var username = UserDefaults.standard.string(forKey: "user") ?? "root" { didSet { if oldValue != username { password = "" } } }
+    @Published var mode = LoginMode.web { didSet { clearCredentials() } }
+    @Published var port = "22" { didSet { clearCredentials() } }
+    @Published var privateKey = ""
+    @Published var pending: String?
+    @Published var installStatus = ""
+    @Published var installing = false
+    var isSSH: Bool { client?.ssh != nil }
+    var endpoint: String { "[\(address)]:\(port)" }
+    var pinID: String { "router.host." + endpoint }
+    func clearCredentials() {
+        pending = nil
+        password = ""
+        privateKey = ""
+    }
+    func install() async {
+        guard let ssh = client?.ssh, !installing, !refreshing else { return }
+        installing = true
+        defer { installing = false }
+        do { installStatus = try await ssh.install() }
+        catch { installStatus = "安装未确认，请检查网络、权限、软件源和剩余空间。 " + error.localizedDescription }
+    }
+    @Published var address = UserDefaults.standard.string(forKey: "addr") ?? "192.168.1.1" { didSet { if oldValue != address { clearCredentials() } } }
+    @Published var username = UserDefaults.standard.string(forKey: "user") ?? "root" { didSet { if oldValue != username { clearCredentials() } } }
     @Published var password = Keychain.load("router-password")
     @Published var demo = false
     @Published var snap: Snapshot? = nil
@@ -140,6 +164,9 @@ final class Store: ObservableObject {
     @Published private(set) var refreshing = false
 
     func disconnect() {
+        if let ssh = client?.ssh { Task { await ssh.close() } }
+        if mode != .web { clearCredentials() }
+        installStatus = ""
         client = nil
         snap = nil
         error = nil
@@ -149,7 +176,7 @@ final class Store: ObservableObject {
     }
 
     func update() async {
-        guard snap != nil, !loading, !refreshing, !demo else { return }
+        guard snap != nil, !loading, !installing, !refreshing, !demo else { return }
         refreshing = true
         defer { refreshing = false }
         do {
@@ -161,12 +188,42 @@ final class Store: ObservableObject {
     }
 
     func connect() async {
-        guard !loading, !refreshing else { return }
+        guard !loading, !installing, !refreshing else { return }
         let preview = demo
-        disconnect()
+        if client != nil { disconnect() }
         demo = preview
         error = nil
         if demo { snap = .demo; return }
+        if mode != .web {
+            guard let number = Int(port), (1...65535).contains(number),
+                  !address.isEmpty, !address.contains("/"), !address.contains("@"),
+                  !address.contains(where: { $0.isWhitespace }), !username.isEmpty,
+                  let c = UbusClient(address: "localhost") else {
+                error = "请输入主机名或 IP、账号及有效端口"; return
+            }
+            loading = true
+            pending = nil
+            defer { loading = false }
+            let id = pinID
+            let check = HostCheck(id: id) { [weak self] value in
+                Task { @MainActor in
+                    if self?.pinID == id { self?.pending = value }
+                }
+            }
+            do {
+                c.ssh = try await RouterSSH.open(host: address, port: number, user: username,
+                    password: password, key: mode == .key ? privateKey : nil, check: check)
+                client = c
+                clearCredentials()
+                lastRx = 0; lastTx = 0
+                try await refresh()
+            } catch {
+                if let ssh = c.ssh { await ssh.close() }
+                client = nil
+                self.error = "SSH 连接或状态读取失败：" + error.localizedDescription
+            }
+            return
+        }
         guard let c = UbusClient(address: address) else {
             error = "地址格式不对，填 IP 或 http://IP"; return
         }
@@ -325,6 +382,8 @@ struct CardTitle: View {
 struct ContentView: View {
     @StateObject var store = Store()
     @State var showSettings = false
+    @State var confirmInstall = false
+    @State var importing = false
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -342,9 +401,9 @@ struct ContentView: View {
                 Button { Task { await store.update() } } label: {
                     Image(systemName: "arrow.clockwise")
                 }
-                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }.disabled(store.refreshing || store.snap == nil)
             }
-            .disabled(store.loading || store.refreshing)
+            .disabled(store.loading || store.installing)
             .sheet(isPresented: $showSettings) { settings }
             .task {
                 while !Task.isCancelled {
@@ -358,12 +417,44 @@ struct ContentView: View {
         Card {
             VStack(alignment: .leading, spacing: 14) {
                 Text("连接路由器").font(.title3.bold())
-                TextField("路由器地址，如 192.168.1.1", text: $store.address)
+                Picker("登录方式", selection: $store.mode) {
+                    ForEach(LoginMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                TextField(store.mode == .web ? "路由器地址" : "主机名或 IP（不含协议和端口）", text: $store.address)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .keyboardType(.URL)
                 TextField("账号", text: $store.username)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("密码（只存钥匙串）", text: $store.password)
+                if store.mode != .web {
+                    TextField("SSH 端口", text: $store.port).keyboardType(.numberPad)
+                    if store.mode == .key {
+                        Button(store.privateKey.isEmpty ? "选择 OpenSSH Ed25519 私钥" : "已选择私钥 · 更换") { importing = true }
+                            .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
+                                store.privateKey = ""
+                                do {
+                                    let url = try result.get()
+                                    let access = url.startAccessingSecurityScopedResource()
+                                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                                    let file = try FileHandle(forReadingFrom: url)
+                                    defer { try? file.close() }
+                                    let bytes = try file.read(upToCount: 32769) ?? Data()
+                                    guard bytes.count <= 32768 else { throw RouterError("文件过大") }
+                                    store.privateKey = String(decoding: bytes, as: UTF8.self)
+                                } catch { store.error = error.localizedDescription }
+                            }
+                    }
+                }
+                SecureField(store.mode == .key ? "密钥口令（可选）" : "密码", text: $store.password)
+                if let fingerprint = store.pending {
+                    let previous = UserDefaults.standard.string(forKey: store.pinID)
+                    Text(previous == nil ? "首次连接，请通过可信渠道核对主机指纹" : "警告：主机密钥已更改！确认设备身份前请勿继续。")
+                        .foregroundStyle(.orange)
+                    Text(store.endpoint + "\n" + fingerprint).font(.caption.monospaced()).textSelection(.enabled)
+                    Button("已核对指纹，信任并重连") {
+                        UserDefaults.standard.set(fingerprint, forKey: store.pinID)
+                        Task { await store.connect() }
+                    }
+                }
                 Toggle("演示数据（先看版式）", isOn: $store.demo)
                 Button {
                     Task { await store.connect() }
@@ -379,28 +470,30 @@ struct ContentView: View {
     var settings: some View {
         NavigationStack {
             Form {
-                Section("路由器") {
-                    TextField("地址", text: $store.address)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField("账号", text: $store.username)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("密码", text: $store.password)
-                    Toggle("演示数据", isOn: $store.demo)
-                }
-                Section {
-                    Button("重新连接") {
-                        showSettings = false
-                        Task { await store.connect() }
-                    }
-                    Button("断开", role: .destructive) {
+                Section("当前连接") {
+                    Text(store.demo ? "演示" : store.mode.rawValue + " · " + (store.isSSH ? store.endpoint : store.address))
+                    Button("断开并切换登录方式", role: .destructive) {
                         store.disconnect(); showSettings = false
+                    }.disabled(store.installing)
+                }
+                if store.isSSH {
+                    Section("远程管理") {
+                        Button(store.installing ? "安装中…" : "安装 LuCI（HTTPS）") { confirmInstall = true }
+                            .disabled(store.installing)
+                            .alert("在 " + store.endpoint + " 安装 LuCI？", isPresented: $confirmInstall) {
+                                Button("取消", role: .cancel) {}
+                                Button("确认安装") { Task { await store.install() } }
+                            } message: {
+                                Text("需要 root 和可用软件源。将更新软件索引，安装 luci-ssl 及依赖，启用并重启 uHTTPd。请确认空间充足且管理端口未暴露到公网。")
+                            }
+                        if !store.installStatus.isEmpty { Text(store.installStatus).textSelection(.enabled) }
                     }
                 }
                 Section("关于") {
                     Text("版式移植自 luci-theme-lxinwrt（Apache-2.0）")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-            }.navigationTitle("设置")
+            }.navigationTitle("设置").interactiveDismissDisabled(store.installing)
         }
     }
     @ViewBuilder func dashboard(_ s: Snapshot) -> some View {
