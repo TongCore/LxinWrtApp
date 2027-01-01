@@ -1,0 +1,12 @@
+name: Gateway tests
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          swiftc -parse-as-library LxinWrtApp/GatewayClient.swift scripts/test-gateway.swift -o /tmp/test-gateway
+          /tmp/test-gateway
