@@ -81,7 +81,7 @@ final class UbusClient {
     init?(address: String) {
         var a = address.trimmingCharacters(in: .whitespaces)
         if !a.hasPrefix("http://") && !a.hasPrefix("https://") { a = "http://" + a }
-        guard let u = URL(string: a) else { return nil }
+        guard let u = URL(string: a), u.host?.isEmpty == false, u.user == nil, u.password == nil, u.query == nil, u.fragment == nil, ["", "/"].contains(u.path) else { return nil }
         base = u
     }
     func call(_ object: String, _ method: String, _ params: [String: Any] = [:]) async throws -> [String: Any] {
@@ -124,8 +124,8 @@ func num(_ v: Any?) -> Double { (v as? NSNumber)?.doubleValue ?? 0 }
 // MARK: - 状态
 @MainActor
 final class Store: ObservableObject {
-    @Published var address = UserDefaults.standard.string(forKey: "addr") ?? "192.168.1.1"
-    @Published var username = UserDefaults.standard.string(forKey: "user") ?? "root"
+    @Published var address = UserDefaults.standard.string(forKey: "addr") ?? "192.168.1.1" { didSet { if oldValue != address { password = "" } } }
+    @Published var username = UserDefaults.standard.string(forKey: "user") ?? "root" { didSet { if oldValue != username { password = "" } } }
     @Published var password = Keychain.load("router-password")
     @Published var demo = false
     @Published var snap: Snapshot? = nil
@@ -137,7 +137,34 @@ final class Store: ObservableObject {
     private var trafficHist: [Double] = []
     private var cpuHist: [Double] = []
 
+    @Published private(set) var refreshing = false
+
+    func disconnect() {
+        client = nil
+        snap = nil
+        error = nil
+        trafficHist = []
+        cpuHist = []
+        demo = false
+    }
+
+    func update() async {
+        guard snap != nil, !loading, !refreshing, !demo else { return }
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            try await refresh()
+            self.error = nil
+        } catch {
+            self.error = "刷新失败，显示上次数据：" + error.localizedDescription
+        }
+    }
+
     func connect() async {
+        guard !loading, !refreshing else { return }
+        let preview = demo
+        disconnect()
+        demo = preview
         error = nil
         if demo { snap = .demo; return }
         guard let c = UbusClient(address: address) else {
@@ -226,6 +253,8 @@ final class Store: ObservableObject {
                 }
             }
         }
+        trafficHist = s.trafficHistory
+        cpuHist = s.cpuHistory
         snap = s
     }
 }
@@ -310,16 +339,17 @@ struct ContentView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("仪表盘")
             .toolbar {
-                Button { Task { try? await store.refresh() } } label: {
+                Button { Task { await store.update() } } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
             }
+            .disabled(store.loading || store.refreshing)
             .sheet(isPresented: $showSettings) { settings }
             .task {
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    if store.snap != nil && !store.demo { try? await store.refresh() }
+                    if !showSettings && !Task.isCancelled && store.snap != nil && !store.demo { await store.update() }
                 }
             }
         }
@@ -363,7 +393,7 @@ struct ContentView: View {
                         Task { await store.connect() }
                     }
                     Button("断开", role: .destructive) {
-                        store.snap = nil; showSettings = false
+                        store.disconnect(); showSettings = false
                     }
                 }
                 Section("关于") {
@@ -380,7 +410,7 @@ struct ContentView: View {
                 Text(s.distro).font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
-            Pill(text: store.demo ? "● 演示" : "● 实时", color: .green)
+            Pill(text: store.demo ? "● 演示" : (store.error == nil ? "● 实时" : "已过期"), color: store.error == nil ? .green : .orange)
         }
         Card {
             VStack(alignment: .leading, spacing: 10) {
@@ -397,7 +427,7 @@ struct ContentView: View {
         }
         Card {
             VStack(alignment: .leading, spacing: 10) {
-                CardTitle(icon: "cpu", title: "CPU")
+                CardTitle(icon: "cpu", title: "CPU 负载估算")
                 Text(String(format: "%.0f%%", s.cpuPct)).font(.system(size: 36, weight: .bold))
                 Text("负载 " + s.load.map { String(format: "%.2f", $0) }.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(.secondary)
@@ -434,7 +464,7 @@ struct ContentView: View {
         }
         Card {
             VStack(alignment: .leading, spacing: 10) {
-                CardTitle(icon: "person.2", title: "在线终端",
+                CardTitle(icon: "person.2", title: "DHCP 租约",
                           badge: "● LAN", badgeColor: .green)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text("\(s.clients.count)").font(.system(size: 36, weight: .bold))
