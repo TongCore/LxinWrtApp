@@ -41,3 +41,7 @@ App 以 root 更新 apk 或 opkg 软件索引、安装 luci-ssl 及依赖并启�
 原版 [52Lxcloud/luci-theme-lxinwrt](https://github.com/52Lxcloud/luci-theme-lxinwrt) 的代码和历史保存在 [upstream/luci-theme-lxinwrt](upstream/luci-theme-lxinwrt)，原作者保留版权。手机版在 LxinWrtApp 目录使用 SwiftUI 移植仪表盘布局和卡片，独立维护。两者均采用 Apache-2.0 许可。
 
 推送 main 后 GitHub Actions 自动构建未签名 IPA，手动运行 build 工作流会额外发布 GitHub Release。
+
+### 从电脑通过 SSH 安装路由器端 LuCI
+
+下载 [install-luci.sh](scripts/install-luci.sh) 并检查内容，用 SFTP 或 SCP 上传到路由器的 /tmp 目录。通过 SSH 以 root 运行 `sh /tmp/install-luci.sh`，核对提示后输入 YES。脚本需要路由器能访问自身固件配置的软件源，不包含离线软件包。使用 App 内的安装按钮和脚本任选其一即可。
