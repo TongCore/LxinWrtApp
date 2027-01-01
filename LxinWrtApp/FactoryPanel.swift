@@ -191,6 +191,9 @@ struct FactoryPanel: View {
                 Text("仅显示通过 Bonjour 公告的服务，同一设备可能出现多次。点铅笔添加本机备注，不会修改路由器配置。")
             }
             Section("天翼网关管理") {
+                NavigationLink { GatewayManagement(gateway: network.gateway) } label: {
+                    Label("标准本地管理 · TR-064", systemImage: "network")
+                }
                 Label("尚未接入运营商管理接口", systemImage: "lock.shield")
                 Text("请在小翼管家中管理设备限速、黑名单和 Wi-Fi 名称及密码。可用功能以网关固件和绑定账号权限为准。")
                     .font(.footnote).foregroundStyle(.secondary)
