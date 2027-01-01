@@ -1,0 +1,193 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Build version (e.g. 1.0.0; defaults to package.json version; manual dispatch uploads workflow artifacts without creating a GitHub Release)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.ext }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: openwrt-24.10-ipk
+            sdk_tag: x86-64-24.10.8
+            luci_branch: openwrt-24.10
+            ext: ipk
+          - name: openwrt-25.12-apk
+            sdk_tag: x86-64-25.12.7
+            luci_branch: openwrt-25.12
+            ext: apk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and verify static assets
+        run: |
+          pnpm build
+          pnpm check
+          git diff --exit-code
+
+      - name: Stage package and fetch luci.mk
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            RAW_VERSION="${{ inputs.version }}"
+            if [[ -z "${RAW_VERSION}" ]]; then
+              RAW_VERSION="$(node -p "require('./package.json').version")"
+            fi
+            VERSION="${RAW_VERSION#v}"
+          fi
+
+          if [[ "${VERSION}" =~ ^(.+)-r([0-9]+)$ ]]; then
+            PKG_VERSION="${BASH_REMATCH[1]}"
+            PKG_RELEASE="${BASH_REMATCH[2]}"
+          else
+            PKG_VERSION="${VERSION}"
+            PKG_RELEASE="1"
+          fi
+
+          mkdir -p pkg/luci-theme-lxinwrt out
+          cp Makefile pkg/luci-theme-lxinwrt/
+          cp -a htdocs ucode root pkg/luci-theme-lxinwrt/
+          sed -i -E \
+            -e "s|^PKG_VERSION[?:]?=.*|PKG_VERSION:=${PKG_VERSION}|" \
+            -e "s|^PKG_RELEASE[?:]?=.*|PKG_RELEASE:=${PKG_RELEASE}|" \
+            pkg/luci-theme-lxinwrt/Makefile
+
+          chmod -R a+rX pkg
+          chmod 0755 pkg/luci-theme-lxinwrt/root/etc/uci-defaults/30-luci-theme-lxinwrt
+          chmod 0777 out
+
+          curl -fsSL "https://raw.githubusercontent.com/openwrt/luci/${{ matrix.luci_branch }}/luci.mk" -o luci.mk
+          chmod 0644 luci.mk
+
+      - name: Build package in official OpenWrt SDK container
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker run --rm \
+            -e PKG_EXT="${{ matrix.ext }}" \
+            -v "${PWD}/pkg/luci-theme-lxinwrt:/work/pkg:ro" \
+            -v "${PWD}/luci.mk:/work/luci.mk:ro" \
+            -v "${PWD}/out:/work/out" \
+            "ghcr.io/openwrt/sdk:${{ matrix.sdk_tag }}" \
+            bash -c '
+              set -euo pipefail
+              if [ -f ./setup.sh ] && [ ! -f ./feeds.conf.default ]; then
+                ./setup.sh
+              fi
+
+              mkdir -p feeds/luci
+              cp -f /work/luci.mk feeds/luci/luci.mk
+              rm -rf package/luci-theme-lxinwrt
+              cp -r --preserve=mode,timestamps /work/pkg package/luci-theme-lxinwrt
+
+              echo "CONFIG_PACKAGE_luci-theme-lxinwrt=m" >> .config
+              make defconfig
+              make package/luci-theme-lxinwrt/compile V=s CONFIG_PACKAGE_luci-theme-lxinwrt=m
+
+              PKG_FILE="$(find bin/packages -type f -name "luci-theme-lxinwrt*.${PKG_EXT}" -print -quit)"
+              if [ -z "${PKG_FILE}" ]; then
+                echo "Error: Failed to locate luci-theme-lxinwrt*.${PKG_EXT} under bin/packages" >&2
+                find bin/packages -maxdepth 4 -ls 2>/dev/null || true
+                exit 1
+              fi
+
+              cp -f "${PKG_FILE}" /work/out/
+              ls -lh /work/out/
+            '
+
+          if [[ "${{ matrix.ext }}" == "ipk" ]]; then
+            IPK_PATH="$(find out -maxdepth 1 -type f -name 'luci-theme-lxinwrt*.ipk' -print -quit)"
+            tar -xzOf "${IPK_PATH}" ./control.tar.gz | tar -xzOf - ./control | tee /dev/stderr | grep -qE '^Depends:.*\bluci-base\b'
+          fi
+
+      - name: Upload built package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.name }}
+          path: out/luci-theme-lxinwrt*.${{ matrix.ext }}
+          if-no-files-found: error
+
+  # Only create a GitHub Release on pushed v* tags; manual workflow_dispatch keeps build artifacts only.
+  release:
+    name: Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release assets and resolve metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh release-assets/
+          test "$(find release-assets -maxdepth 1 -type f -name 'luci-theme-lxinwrt*.ipk' | wc -l)" -eq 1
+          test "$(find release-assets -maxdepth 1 -type f -name 'luci-theme-lxinwrt*.apk' | wc -l)" -eq 1
+
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          if [[ "${VERSION}" =~ ^(.+)-r([0-9]+)$ ]]; then
+            PKG_VERSION="${BASH_REMATCH[1]}"
+          else
+            PKG_VERSION="${VERSION}"
+          fi
+          PRERELEASE="false"
+          if [[ "${PKG_VERSION}" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          files: |
+            release-assets/luci-theme-lxinwrt*.ipk
+            release-assets/luci-theme-lxinwrt*.apk

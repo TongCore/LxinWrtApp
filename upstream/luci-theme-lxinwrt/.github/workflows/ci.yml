@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'ucode/**'
+      - 'root/**'
+      - 'Makefile'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'vite.config.mjs'
+      - 'scripts/build.mjs'
+      - 'scripts/check.mjs'
+      - 'scripts/css-targets.mjs'
+      - 'scripts/luci-js.mjs'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'ucode/**'
+      - 'root/**'
+      - 'Makefile'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'vite.config.mjs'
+      - 'scripts/build.mjs'
+      - 'scripts/check.mjs'
+      - 'scripts/css-targets.mjs'
+      - 'scripts/luci-js.mjs'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-sync:
+    name: Build & Verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build static assets
+        run: pnpm build
+
+      - name: Run verification checks
+        run: pnpm check
+
+      - name: Ensure build does not dirty tracked files
+        run: git diff --exit-code
+
+      - name: Sync dist branch
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          STAGE="$(mktemp -d)"
+          WORKTREE_DIR="$(mktemp -d)"
+          cleanup() {
+            git worktree remove --force "${WORKTREE_DIR}" >/dev/null 2>&1 || true
+            rm -rf "${STAGE}" "${WORKTREE_DIR}"
+          }
+          trap cleanup EXIT
+
+          cp Makefile README.md "${STAGE}/"
+          if [[ -f LICENSE ]]; then
+            cp LICENSE "${STAGE}/"
+          fi
+          cp -a htdocs ucode root "${STAGE}/"
+          chmod 0755 "${STAGE}/root/etc/uci-defaults/30-luci-theme-lxinwrt"
+
+          if git ls-remote --exit-code --heads origin dist >/dev/null 2>&1; then
+            git fetch --depth=1 origin dist:refs/remotes/origin/dist
+            git worktree add --detach "${WORKTREE_DIR}" refs/remotes/origin/dist
+          else
+            git worktree add --detach "${WORKTREE_DIR}" HEAD
+            git -C "${WORKTREE_DIR}" checkout --orphan dist
+            git -C "${WORKTREE_DIR}" rm -rf --ignore-unmatch . >/dev/null
+          fi
+
+          cd "${WORKTREE_DIR}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          find . -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+          cp -a "${STAGE}/." ./
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to sync to dist branch."
+            exit 0
+          fi
+
+          git commit -m "chore(dist): 同步构建产物" -m "源提交：${SHORT_SHA}"
+          git push origin HEAD:refs/heads/dist
