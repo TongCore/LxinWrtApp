@@ -390,7 +390,7 @@ struct ContentView: View {
                 VStack(spacing: 14) {
                     if let s = store.snap { dashboard(s) } else {
                         NavigationLink { FactoryPanel() } label: {
-                            Label("原厂路由器 · 本地设备", systemImage: "wifi.router.fill").frame(maxWidth: .infinity)
+                            Label("天翼网关 · HG5582A", systemImage: "wifi.router.fill").frame(maxWidth: .infinity)
                         }.buttonStyle(.borderedProminent).controlSize(.large)
                         loginCard
                     }
