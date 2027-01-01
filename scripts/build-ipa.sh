@@ -3,7 +3,7 @@ set -e
 cd "$(dirname "$0")/.."
 python3 scripts/make-icon.py
 xcodegen generate -q
-xcodebuild -project LxinWrtApp.xcodeproj -scheme LxinWrtApp -configuration Release -destination "generic/platform=iOS" -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO -quiet build
+xcodebuild -project LxinWrtApp.xcodeproj -scheme LxinWrtApp -configuration Release -destination "generic/platform=iOS" -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build
 rm -rf build/Payload build/LxinWrtApp.ipa
 mkdir build/Payload
 cp -R build/derived/Build/Products/Release-iphoneos/LxinWrtApp.app build/Payload/
