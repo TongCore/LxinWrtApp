@@ -37,10 +37,12 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-          NSExceptionDomains:
-            router.ctc:
-              NSExceptionAllowsInsecureHTTPLoads: true
-        NSLocalNetworkUsageDescription: 访问局域网内的原厂路由器管理网页或 OpenWrt 面板
+        NSBonjourServices:
+          - _airplay._tcp
+          - _ipp._tcp
+          - _googlecast._tcp
+          - _http._tcp
+        NSLocalNetworkUsageDescription: 读取家庭网络网关、发现 Bonjour 设备和连接 OpenWrt 路由器
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:

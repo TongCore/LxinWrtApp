@@ -1,265 +1,170 @@
 import SwiftUI
 import Network
-import WebKit
 
-enum RouterAddress {
-    static func parse(_ input: String) -> URL? {
-        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: value.contains("://") ? value : "http://" + value),
-              let host = url.host?.lowercased(), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              url.user == nil, url.password == nil, (1...65535).contains(url.port ?? 80),
-              host == "router.ctc" || isPrivate(host) else { return nil }
-        return url
-    }
-
-    static func isPrivate(_ host: String) -> Bool {
-        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-        let bytes = parts.compactMap { UInt8($0) }
-        guard bytes.count == 4, bytes.map({ String($0) }).joined(separator: ".") == host else { return false }
-        return bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1]))
-            || (bytes[0] == 192 && bytes[1] == 168)
+struct LANService: Identifiable {
+    let name: String
+    let kind: String
+    var id: String { kind + "/" + name }
+    var label: String {
+        switch kind {
+        case "_airplay._tcp": return "隔空播放"
+        case "_ipp._tcp": return "打印机"
+        case "_googlecast._tcp": return "投屏"
+        default: return "网络服务"
+        }
     }
 }
 
-final class GatewayReader: ObservableObject {
-    @Published var gateway: String?
+final class HomeNetwork: ObservableObject {
+    @Published private(set) var gateway: String?
+    @Published private(set) var wifi = false
+    @Published private(set) var active = false
+    @Published private(set) var error: String?
+    @Published private var results: [String: [LANService]] = [:]
     private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private var browsers: [NWBrowser] = []
+    private var generation = UUID()
+
+    var services: [LANService] {
+        var byName: [String: LANService] = [:]
+        for item in results.values.flatMap({ $0 }).sorted(by: { $0.id < $1.id }) {
+            byName[item.id] = item
+        }
+        return byName.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
-            let ip = path.gateways.compactMap { endpoint -> String? in
-                guard case .hostPort(let host, _) = endpoint, case .ipv4(let address) = host else { return nil }
-                let text = address.rawValue.map { String($0) }.joined(separator: ".")
-                return RouterAddress.isPrivate(text) ? text : nil
+            let address = path.gateways.compactMap { endpoint -> String? in
+                guard case .hostPort(let host, _) = endpoint, case .ipv4(let ip) = host else { return nil }
+                return ip.rawValue.map { String($0) }.joined(separator: ".")
             }.first
-            DispatchQueue.main.async { self?.gateway = ip }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.gateway != address || path.status != .satisfied { self.stop() }
+                self.wifi = path.status == .satisfied
+                self.gateway = self.wifi ? address : nil
+            }
         }
-        monitor.start(queue: DispatchQueue(label: "com.tongcore.luci.gateway"))
+        monitor.start(queue: DispatchQueue(label: "com.tongcore.luci.wifi"))
     }
-    deinit { monitor.cancel() }
+
+    func start() {
+        stop()
+        guard wifi else { return }
+        active = true
+        let token = generation
+        for type in ["_airplay._tcp", "_ipp._tcp", "_googlecast._tcp", "_http._tcp"] {
+            let parameters = NWParameters()
+            parameters.requiredInterfaceType = .wifi
+            let browser = NWBrowser(for: .bonjour(type: type, domain: "local."), using: parameters)
+            browser.browseResultsChangedHandler = { [weak self] entries, _ in
+                guard let self, self.generation == token else { return }
+                self.results[type] = entries.compactMap { result -> LANService? in
+                    guard case .service(let name, _, _, _) = result.endpoint else { return nil }
+                    return LANService(name: name, kind: type)
+                }
+            }
+            browser.stateUpdateHandler = { [weak self] state in
+                guard let self, self.generation == token else { return }
+                switch state {
+                case .failed(_), .waiting(_):
+                    self.error = "部分发现服务不可用，请检查 Wi-Fi 和「设置 → 隐私与安全性 → 本地网络」中的 LuCI 权限。"
+                default: break
+                }
+            }
+            browsers.append(browser)
+            browser.start(queue: .main)
+        }
+    }
+
+    func stop() {
+        generation = UUID()
+        browsers.forEach { $0.cancel() }
+        browsers.removeAll()
+        results.removeAll()
+        error = nil
+        active = false
+    }
+
+    deinit {
+        monitor.cancel()
+        browsers.forEach { $0.cancel() }
+    }
 }
 
-struct FactoryLogin: View {
-    @StateObject private var reader = GatewayReader()
-    @State private var manual = ""
-    @State private var target: URL?
-    private var address: String { manual.isEmpty ? reader.gateway ?? "192.168.2.1" : manual }
+struct FactoryPanel: View {
+    @StateObject private var network = HomeNetwork()
+    @AppStorage("localServiceAliases") private var data = Data()
+    @State private var selected: LANService?
+    @State private var draft = ""
+    private var aliases: [String:String] {
+        (try? JSONDecoder().decode([String:String].self, from: data)) ?? [:]
+    }
+    private func key(_ service: LANService) -> String {
+        (network.gateway ?? "wifi") + "/" + service.id
+    }
 
     var body: some View {
-        Form {
+        List {
             Section {
-                Label(reader.gateway.map { "Wi-Fi 网关  " + $0 } ?? "未获取网关，默认使用 WTA302 地址", systemImage: "wifi")
-                    .font(.subheadline)
-                TextField(address, text: $manual)
-                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                if let url = RouterAddress.parse(address) {
-                    Button { target = url } label: {
-                        Label("打开管理面板", systemImage: "rectangle.connected.to.line.below")
-                            .frame(maxWidth: .infinity)
-                    }.buttonStyle(.borderedProminent).controlSize(.large)
-                } else {
-                    Text("请输入局域网 IPv4 地址或 router.ctc，可带 http:// 或 https:// 和端口。").foregroundStyle(.red)
-                }
-            } header: { Text("路由器地址") } footer: {
-                Text("先连接自家 Wi-Fi，确认地址后在原厂网页输入管理密码。HTTP 连接未加密。")
-            }
-            Section("切换地址") {
-                if let ip = reader.gateway { Button("使用自动识别的网关  " + ip) { manual = "" } }
-                Button("电信 WTA302  ·  192.168.2.1") { manual = "192.168.2.1" }
-                Button("电信管理域名  ·  router.ctc") { manual = "router.ctc" }
-            }
-            Section("登录后可用右上角菜单定位设置") {
-                ForEach(PanelTask.allCases, id: \.self) { item in
-                    Label(item.rawValue, systemImage: item.icon)
-                }
-                Text("实际功能由原厂固件和账号权限决定。更改无线名称或密码后需要重新连接。")
+                VStack(alignment: .leading, spacing: 12) {
+                    Label(network.wifi ? "已连接 Wi-Fi" : "未连接 Wi-Fi", systemImage: "wifi")
+                        .font(.subheadline.bold())
+                    Text(network.gateway ?? "未获取 IPv4 网关")
+                        .font(.system(.title, design: .rounded, weight: .bold))
+                        .textSelection(.enabled).minimumScaleFactor(0.65)
+                    Text("当前网络的网关地址").font(.footnote)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 12).foregroundStyle(.white)
+            }.listRowBackground(LinearGradient(colors: [.blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
+            Section("电信 TP-LINK WTA302") {
+                LabeledContent("机型默认地址", value: "192.168.2.1")
+                LabeledContent("管理域名", value: "router.ctc")
+                Text("这是机型参考信息。当前版本尚未接入此型号的原厂登录、限速、黑名单和无线设置。")
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+            Section {
+                Button {
+                    if network.active { network.stop() } else { network.start() }
+                } label: {
+                    Label(network.active ? "停止发现" : "发现设备", systemImage: network.active ? "stop.circle" : "antenna.radiowaves.left.and.right")
+                }.disabled(!network.wifi)
+                if let error = network.error { Text(error).font(.footnote).foregroundStyle(.orange) }
+                if network.active && network.services.isEmpty {
+                    Text("暂未发现公开服务的设备").foregroundStyle(.secondary)
+                }
+                ForEach(network.services) { service in
+                    Button {
+                        draft = aliases[key(service)] ?? ""
+                        selected = service
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(aliases[key(service)] ?? service.name).foregroundStyle(.primary)
+                                Text(service.label + (aliases[key(service)] == nil ? "" : " · " + service.name))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "pencil")
+                        }
+                    }
+                }
+            } header: { Text("局域网设备") } footer: {
+                Text("仅显示通过 Bonjour 公告的服务，同一设备可能出现多次。点铅笔添加本机备注，不会修改路由器配置。")
             }
         }
         .navigationTitle("原厂路由器")
-        .navigationDestination(isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } })) {
-            if let target { FactoryBrowser(url: target) }
-        }
-    }
-}
-
-enum PanelTask: String, CaseIterable {
-    case devices = "设备管理与改名", speed = "设备限速", block = "拉黑与解除限制"
-    case wifi = "修改 Wi-Fi 名称或密码", admin = "修改管理密码"
-
-    var icon: String {
-        switch self {
-        case .devices: return "laptopcomputer.and.iphone"
-        case .speed: return "speedometer"
-        case .block: return "hand.raised"
-        case .wifi: return "wifi"
-        case .admin: return "key"
-        }
-    }
-    var keywords: [String] {
-        switch self {
-        case .devices: return ["设备管理","终端管理","已连设备","接入设备","我的设备","在线设备"]
-        case .speed: return ["限速","带宽控制","网速控制","QoS","设备管理","终端管理"]
-        case .block: return ["黑名单","禁止上网","拉黑","访问控制","设备管理","终端管理"]
-        case .wifi: return ["无线设置","Wi-Fi设置","WiFi设置","无线网络","无线名称","SSID"]
-        case .admin: return ["修改管理密码","登录密码","修改密码","账户管理","系统管理","系统工具"]
-        }
-    }
-    var hint: String {
-        switch self {
-        case .devices: return "打开设备管理，选择终端，点名称旁的编辑或备注。"
-        case .speed: return "选择目标设备，设置上行和下行限速，核对单位后保存。"
-        case .block: return "核对设备后选择禁止上网，恢复时从黑名单移除。请勿拉黑本机。"
-        case .wifi: return "进入无线设置，修改网络名称或密码。保存后请重新连接 Wi-Fi。"
-        case .admin: return "在系统管理中修改登录密码，保存后重新登录后台。"
-        }
-    }
-}
-
-@MainActor
-final class PanelSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
-    let web: WKWebView
-    @Published var message = ""
-    @Published var location = ""
-    @Published var loading = false
-    private var initialHost = ""
-
-    override init() {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        web = WKWebView(frame: .zero, configuration: config)
-        super.init()
-        web.navigationDelegate = self
-        web.uiDelegate = self
-        web.allowsBackForwardNavigationGestures = true
-    }
-    func open(_ url: URL) {
-        initialHost = url.host ?? ""
-        web.load(URLRequest(url: url, timeoutInterval: 16))
-    }
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if action.targetFrame?.isMainFrame == false && action.request.url?.absoluteString == "about:blank" {
-            decisionHandler(.allow); return
-        }
-        guard let url = action.request.url, RouterAddress.parse(url.absoluteString) != nil,
-              let host = url.host, host == initialHost ||
-                (["router.ctc","192.168.2.1"].contains(initialHost) && ["router.ctc","192.168.2.1"].contains(host)) else {
-            message = "已拦截其他地址。请核实路由器地址后重新打开。"
-            decisionHandler(.cancel); return
-        }
-        if action.targetFrame == nil {
-            decisionHandler(.cancel)
-            web.load(action.request)
-        } else { decisionHandler(.allow) }
-    }
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        loading = true
-        message = ""
-    }
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        location = (web.url?.scheme ?? "") + "://" + (web.url?.host ?? "") + (web.url?.port.map { ":\($0)" } ?? "")
-    }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loading = false }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loading = false
-        if (error as NSError).code != NSURLErrorCancelled {
-            message = error.localizedDescription + " 请检查 Wi-Fi、本地网络权限和管理地址。"
-        }
-    }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        self.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
-    }
-
-    func locate(_ item: PanelTask) {
-        let script = """
-        function collect(doc) {
-          let nodes = Array.from(doc.querySelectorAll('a,button,li,span,label,td,div,[role=button]'))
-            .filter(e => e.childElementCount < 3 && e.getClientRects().length && e.innerText && e.innerText.length < 45);
-          for (const frame of doc.querySelectorAll('iframe,frame')) {
-            try { if (frame.contentDocument) nodes.push(...collect(frame.contentDocument)); } catch {}
-          }
-          return nodes;
-        }
-        const nodes = collect(document);
-        for (const word of words) {
-          const match = nodes.find(e => e.innerText.replaceAll(' ','').toLowerCase().includes(word.toLowerCase()));
-          if (!match) continue;
-          match.scrollIntoView({block:'center',inline:'center'});
-          match.animate([{outline:'4px solid #ff9500'},{outline:'4px solid transparent'}],{duration:1800,iterations:3});
-          return true;
-        }
-        return false;
-        """
-        web.callAsyncJavaScript(script, arguments: ["words": item.keywords], in: nil, in: .defaultClient) { [weak self] result in
-            let found = (try? result.get()) as? Bool == true
-            self?.message = (found ? "已标出相关入口。" : "当前页未找到入口，请登录或展开菜单。") + item.hint
-        }
-    }
-
-    private func dialog(_ text: String, confirm: Bool, field: String? = nil, reply: @escaping (String?) -> Void) {
-        guard var presenter = web.window?.rootViewController else { reply(nil); return }
-        while let next = presenter.presentedViewController { presenter = next }
-        guard !(presenter is UIAlertController) else { reply(nil); return }
-        let alert = UIAlertController(title: location, message: text, preferredStyle: .alert)
-        if let field { alert.addTextField { $0.text = field } }
-        if confirm { alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in reply(nil) }) }
-        alert.addAction(UIAlertAction(title: "确定", style: .default) { [weak alert] _ in
-            reply(alert?.textFields?.first?.text ?? "")
-        })
-        presenter.present(alert, animated: true)
-    }
-    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
-        dialog(message, confirm: false) { _ in completionHandler() }
-    }
-    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-        dialog(message, confirm: true) { completionHandler($0 != nil) }
-    }
-    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
-        dialog(prompt, confirm: true, field: defaultText ?? "", reply: completionHandler)
-    }
-}
-
-private struct PanelWebView: UIViewRepresentable {
-    let session: PanelSession
-    let url: URL
-    func makeUIView(context: Context) -> WKWebView { session.open(url); return session.web }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-
-struct FactoryBrowser: View {
-    let url: URL
-    @StateObject private var session = PanelSession()
-    var body: some View {
-        VStack(spacing: 0) {
-            if session.loading { ProgressView().progressViewStyle(.linear) }
-            if !session.message.isEmpty {
-                HStack {
-                    Text(session.message).font(.footnote)
-                    Spacer()
-                    Button("关闭") { session.message = "" }
-                }.padding(12).background(.thinMaterial)
+        .onDisappear { network.stop() }
+        .alert("本机备注", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }), presenting: selected) { item in
+            TextField("留空可恢复原名", text: $draft)
+            Button("保存") {
+                var updated = aliases
+                let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                updated[key(item)] = value.isEmpty ? nil : value
+                if let encoded = try? JSONEncoder().encode(updated) { data = encoded }
             }
-            PanelWebView(session: session, url: url)
-        }
-        .navigationTitle(session.location.isEmpty ? "原厂后台" : session.location)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    ForEach(PanelTask.allCases, id: \.self) { item in
-                        Button(item.rawValue, systemImage: item.icon) { session.locate(item) }
-                    }
-                } label: { Label("管理", systemImage: "slider.horizontal.3") }
-            }
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button("后退", systemImage: "chevron.left") { session.web.goBack() }
-                Spacer()
-                Button("首页", systemImage: "house") { session.open(url) }
-                Spacer()
-                Button("刷新", systemImage: "arrow.clockwise") {
-                    if session.web.url == nil { session.open(url) } else { session.web.reload() }
-                }
-            }
-        }
+            Button("取消", role: .cancel) {}
+        } message: { item in Text(item.name) }
     }
 }

@@ -389,8 +389,8 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     if let s = store.snap { dashboard(s) } else {
-                        NavigationLink { FactoryLogin() } label: {
-                            Label("原厂路由器登录", systemImage: "wifi.router.fill").frame(maxWidth: .infinity)
+                        NavigationLink { FactoryPanel() } label: {
+                            Label("原厂路由器 · 本地设备", systemImage: "wifi.router.fill").frame(maxWidth: .infinity)
                         }.buttonStyle(.borderedProminent).controlSize(.large)
                         loginCard
                     }
