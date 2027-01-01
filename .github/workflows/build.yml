@@ -17,11 +17,11 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LxinWrtApp-unsigned-IPA
-          path: build/LxinWrtApp.ipa
+          name: LuCI-unsigned-IPA
+          path: build/LuCI.ipa
       - name: Publish unsigned IPA on manual request
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "ios-$GITHUB_RUN_NUMBER" build/LxinWrtApp.ipa --target "$GITHUB_SHA" --title "LxinWrt iOS #$GITHUB_RUN_NUMBER" --notes "iOS 17+，未签名 IPA，需使用个人 Apple ID 自签安装。"
+          gh release create "ios-$GITHUB_RUN_NUMBER" build/LuCI.ipa --target "$GITHUB_SHA" --title "LuCI iOS #$GITHUB_RUN_NUMBER" --notes "iOS 17+，未签名 IPA，需使用个人 Apple ID 自签安装。"

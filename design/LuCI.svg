@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="blue" x2=".65" y2="1">
+      <stop stop-color="#19c9ed"/><stop offset=".55" stop-color="#1765ee"/><stop offset="1" stop-color="#172eab"/>
+    </linearGradient>
+    <linearGradient id="pearl" x2="0" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#cce9ff"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="0" y2="1">
+      <stop stop-color="#0d2774"/><stop offset="1" stop-color="#1e54b8"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#blue)" d="M0 0h1024v1024H0z"/>
+  <g fill="none" stroke="white" stroke-width="78" stroke-linecap="round">
+    <path d="M254 322a395 395 0 0 1 516 0"/>
+    <path d="M367 436a226 226 0 0 1 290 0"/>
+  </g>
+  <circle cx="512" cy="535" r="49" fill="#80ffdf"/>
+  <rect x="166" y="641" width="692" height="186" rx="93" fill="#122980" opacity=".45"/>
+  <rect x="166" y="620" width="692" height="186" rx="93" fill="url(#pearl)"/>
+  <rect x="210" y="662" width="604" height="102" rx="51" fill="url(#glass)"/>
+  <circle cx="284" cy="713" r="22" fill="#60ffd6"/>
+  <path d="M624 713h6m49 0h6m49 0h6" stroke="#b0eaff" stroke-width="28" stroke-linecap="round"/>
+</svg>

@@ -1,6 +1,10 @@
-# LxinWrtApp · iPhone / iPad 路由器面板
+# LuCI · iPhone / iPad 路由器面板
 
-[下载最新版 LxinWrtApp.ipa](https://github.com/TongCore/LxinWrtApp/releases/latest/download/LxinWrtApp.ipa) · iOS / iPadOS 17 或更高版本
+<img src="LxinWrtApp/Assets.xcassets/AppIcon.appiconset/icon-1024.png" width="100" alt="LuCI">
+
+此应用为独立开发的路由器面板。1.2.0 起应用标识符为 `com.tongcore.luci`，与旧版分开安装，需重新登录。
+
+[下载最新版 LuCI.ipa](https://github.com/TongCore/LxinWrtApp/releases/latest/download/LuCI.ipa) · iOS / iPadOS 17 或更高版本
 
 ## 安装
 
@@ -9,7 +13,7 @@
 1. 在 Mac 或 Windows 上下载 IPA，安装 [Sideloadly](https://sideloadly.io/)。
 2. 用数据线连接并解锁 iPhone，信任自己的电脑。选择设备，拖入 IPA，使用自己的 Apple ID 按工具提示签名安装。
 3. 按系统提示在「设置 → 通用 → VPN 与设备管理」信任自己的开发者身份，在「设置 → 隐私与安全性」开启开发者模式并按提示重启。免费个人签名通常每 7 天需要续签。
-4. 也可在 Mac 上安装 XcodeGen，执行 `python3 scripts/make-icon.py && xcodegen generate`，在 Xcode 打开工程，选择自己的 Team 和唯一 Bundle ID 后运行到手机。
+4. 也可在 Mac 上安装 XcodeGen，执行 `xcodegen generate`，在 Xcode 打开工程，选择自己的 Team 和唯一 Bundle ID 后运行到手机。
 
 ## 连接路由器
 
